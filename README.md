@@ -3,6 +3,65 @@ This terraform module creates a Lambda@Edge Lambda to be used within a viewer po
 enforce Cognito Authentication through a configured Cognito User Pool.
 
 ## How it Works 
+```mermaid
+sequenceDiagram
+    actor User
+    participant Cloudfront
+    participant LambdaEdge as Lambda@Edge
+    participant Cognito-at-Edge as cognito-at-edge
+    participant IAM Role
+    participant SSM Parameter Store
+    participant Cognito Pool
+    participant Cognito IdP
+    participant IdP
+    participant Backend Website
+    User->>Cloudfront: GET /index.html
+    Cloudfront->>LambdaEdge: Start viewer request function
+    activate LambdaEdge
+
+    LambdaEdge->>LambdaEdge: Check node-cache for existing cognito-at-edge config
+
+    opt cognito-at-edge config not in node-cache - obtain config for cognito-at-edge
+      LambdaEdge->>LambdaEdge: Check for config file in Lambda package
+      alt local config file found
+        LambdaEdge->>LambdaEdge: read local config file into authConfig
+      else local config file not found
+        LambdaEdge->>IAM Role: Introspect IAM Role for SSM Parameter name stored in harcoded policy SID
+        IAM Role->>LambdaEdge: Inline Policy name, used to set parameterName
+      end
+      LambdaEdge->>LambdaEdge: check if parameterName is set
+
+      opt parameterName set  
+        LambdaEdge->>SSM Parameter Store: Fetch SSM Custom Parameters for Cognito@Edge Lambda configuration
+        SSM Parameter Store->>LambdaEdge: Parameters into authConfig
+      end
+      LambdaEdge->>LambdaEdge: configure cognito-at-edge using<br>authConfig, store in node-cache
+    end
+    LambdaEdge->>Cognito-at-Edge: handle request with cognito-at-edge<br>within viewer request function
+    Cognito-at-Edge->>Cognito-at-Edge: Check incoming request for session cookie
+    opt Session cookie not found
+      Cognito-at-Edge->>Cognito Pool: Redirect to user pool for auth flow (using pool client id)
+      deactivate LambdaEdge
+      Cognito Pool->>Cognito IdP: Drive authentication flow for client
+
+      Cognito IdP->>User: 302 redirect to IdP
+      User->>+IdP: Login flow
+      IdP->>IdP: Flow successful
+      IdP->>Cognito Pool: Post SAML response to ACS for pool
+      Cognito Pool->>User: 302 Redirect to /saml/idpresponse
+
+      User->>Cloudfront: GET /saml/idpresponse
+      Cloudfront->>LambdaEdge: Start viewer request function
+      activate LambdaEdge
+      LambdaEdge->>Cognito-at-Edge: handle request with cognito-at-edge<br>within viewer request function 
+      Cognito-at-Edge->>Cognito-at-Edge: Check incoming request for session cookie or auth code
+      Cognito-at-Edge->>Cloudfront: Trade auth code for session cookie
+      deactivate LambdaEdge
+    end    
+    Cloudfront->>Backend Website: GET /index.html
+    Backend Website->>Cloudfront: /index.html
+    Cloudfront->>User: /index.html
+```
 ![Sequence Diagram](docs/sequence.png)
 
 ## Requirements
